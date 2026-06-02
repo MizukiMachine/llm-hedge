@@ -5,6 +5,14 @@
   "type": "module",
   "license": "MIT",
   "author": "mizuki",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MizukiMachine/llm-hedge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MizukiMachine/llm-hedge/issues"
+  },
+  "homepage": "https://github.com/MizukiMachine/llm-hedge#readme",
   "sideEffects": false,
   "main": "./dist/index.js",
   "module": "./dist/index.js",
