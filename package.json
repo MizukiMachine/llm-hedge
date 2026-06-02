@@ -1,0 +1,56 @@
+{
+  "name": "llm-hedge",
+  "version": "0.1.0",
+  "description": "Execution layer that hides LLM tail latency with hedging, speculation, prefetch, and cancellation.",
+  "type": "module",
+  "license": "MIT",
+  "author": "mizuki",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "prepack": "tsc -p tsconfig.json"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "packageManager": "pnpm@10.25.0",
+  "peerDependencies": {
+    "@anthropic-ai/sdk": ">=0.96.0"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^0.96.0",
+    "@types/node": "^20.19.26",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "llm",
+    "latency",
+    "hedge",
+    "speculative",
+    "prefetch",
+    "abort",
+    "anthropic"
+  ]
+}
