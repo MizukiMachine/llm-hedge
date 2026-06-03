@@ -20,3 +20,5 @@ export {
 export type { CompleteWithRetryOptions } from "./client.js";
 export { raceCandidates, hedge } from "./race.js";
 export type { RaceCandidatesOptions, RaceLosersInfo, HedgeOptions } from "./race.js";
+export { mapConcurrentUnordered } from "./pool.js";
+export type { MapConcurrentUnorderedOptions, MapConcurrentUnorderedResult } from "./pool.js";

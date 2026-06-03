@@ -9,6 +9,11 @@ JSON extraction). *Policy* — what to make redundant, which candidates to race,
 whether a result is acceptable — stays with the caller and is injected through
 callbacks and generics. `llm-hedge` knows nothing about your domain types.
 
+> Reference implementation: [among-ai](https://github.com/) drives an entire
+> browser werewolf simulation through these primitives — speculative speaker
+> races, hedged decision calls, a shared admission queue, and trace-based
+> latency probing. See `src/game/engine.ts` and `src/game/agents.ts` there.
+
 ## Install
 
 ```bash
@@ -122,6 +127,7 @@ const obj = parseJsonObject(modelText); // Record<string, unknown> | null
 | --- | --- |
 | `hedge(run, { slots, signal? })` | Redundant race over N copies of one call |
 | `raceCandidates(items, run, opts?)` | Speculative race over different candidates |
+| `mapConcurrentUnordered(items, run, opts)` | Bounded pool that yields every result in completion order |
 | `createLlmQueue(opts)` → `LlmQueue` | Concurrency/rate admission queue |
 | `createLlmClient({ apiKey, baseUrl, timeoutMs })` | Anthropic-compatible client |
 | `completeWithRetry(opts)` | One completion: queue + timeout gate + retries |
