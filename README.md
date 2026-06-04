@@ -1,139 +1,74 @@
 # llm-hedge
 
-An execution layer that hides LLM **tail latency** with hedging, speculation,
-prefetch, and cancellation. It wraps an Anthropic-compatible client with a small
-set of domain-agnostic primitives so the slowest request stops setting the pace.
+## ライブラリ概要
 
-The library owns the **mechanism** (race, hedge, queue, retry, timeout, cancel,
-JSON extraction). *Policy* — what to make redundant, which candidates to race,
-whether a result is acceptable — stays with the caller and is injected through
-callbacks and generics. `llm-hedge` knows nothing about your domain types.
+- LLM 呼び出しの tail latency を hedging、speculation、bounded concurrency、cancellation で隠す TypeScript ライブラリ
+- Anthropic-compatible な `baseURL` に向けたクライアント生成と、Message API completion の retry / timeout / queue 実行を提供
+- ライブラリは race、queue、retry、abort、JSON extraction の仕組みだけを持ち、候補選択や採用判定などの policy は呼び出し側が決める
+- Node.js 18+、ESM、`@anthropic-ai/sdk` peer dependency の小さな runtime package
 
-> Reference implementation: [among-ai](https://github.com/) drives an entire
-> browser werewolf simulation through these primitives — speculative speaker
-> races, hedged decision calls, a shared admission queue, and trace-based
-> latency probing. See `src/game/engine.ts` and `src/game/agents.ts` there.
+## ライブラリの仕様と挙動
 
-## Install
+- `hedge` は同じ async 処理を `slots` 本同時に走らせ、最初に成功した値を返して残りを abort する
+- `raceCandidates` は異なる候補を同時に走らせ、最初に成功した `{ item, value }` を返して未完了候補を abort する
+- race 系 primitive は、全 attempt が失敗した場合だけ reject し、外部 `AbortSignal` で全 attempt を中断できる
+- `mapConcurrentUnordered` は bounded pool を保ちながら、完了した順にすべての結果を async generator で返す
+- `createLlmQueue` は concurrency と request start 間隔を制限し、待機中の request は `AbortSignal` で slot 消費前に取り下げられる
+- queue は `queued`、`started`、`finished`、`aborted_waiting` の trace event を `onTrace` に渡す
+- `completeWithRetry` は attempt ごとに queue slot を取り、LLM request を timeout と外部 cancellation に race させ、slot を必ず release する
+- retry default は 429、5xx、`ECONNRESET` などの一時的エラーだけを対象にし、timeout と cancellation は terminal error として扱う
+- JSON helper は strict parse を先に試し、失敗時は text 内の最初の `{...}` span から object を抽出する
 
-```bash
-pnpm add llm-hedge @anthropic-ai/sdk
-```
-
-`@anthropic-ai/sdk` is a peer dependency. The client targets any
-Anthropic-compatible `baseURL` (Anthropic, z.ai, OpenAI-compatible gateways) —
-provider selection is the caller's concern.
-
-## Primitives
-
-### Races — hide tail latency
+## 利用イメージ
 
 ```ts
-import { hedge, raceCandidates } from "llm-hedge";
-
-// Redundancy: run the SAME call N times, take the first success, abort the rest.
-const answer = await hedge((ctx) => callModel({ signal: ctx.signal }), { slots: 3 });
-
-// Speculation: run DIFFERENT candidates, adopt the first that finishes.
-const { item, value } = await raceCandidates(
-  speakers,
-  (speaker, ctx) => generateSpeech(speaker, { signal: ctx.signal }),
-  {
-    onLosersAborted: ({ winner, losers, raceSize }) => {
-      // emit a diagnostic — this hook is where your policy lives
-    }
-  }
-);
+import {
+  completeWithRetry,
+  createLlmClient,
+  createLlmQueue,
+  hedge,
+  raceCandidates
+} from "llm-hedge";
 ```
 
-Each attempt gets its own `AbortSignal`; when one wins, the others are aborted.
-The race rejects only if **every** attempt rejects (with the last error). An
-optional `signal` aborts all in-flight attempts.
-
-### Admission queue — bound concurrency and rate
-
-```ts
-import { createLlmQueue } from "llm-hedge";
-
-const queue = createLlmQueue({
-  concurrency: 5,        // or () => number for dynamic limits
-  minIntervalMs: 0,
-  onTrace: (event) => {  // queued / started / finished / aborted_waiting
-    metrics.record(event);
-  }
-});
-
-const release = await queue.acquire(signal, { model, maxTokens: 384, label: "speech" });
-try {
-  /* ... call the model ... */
-} finally {
-  release(); // idempotent
-}
+```text
+Application policy
+  -> candidate selection / result acceptance / metrics
+  -> llm-hedge
+       -> queue admission
+       -> hedge or speculative race
+       -> retry and timeout gate
+       -> Anthropic-compatible client
 ```
 
-Waiting entries are cancellable via their signal and are dropped from the queue
-without ever consuming a slot.
+## 公開 API
 
-### Client + retry + timeout gate
-
-```ts
-import { createLlmClient, completeWithRetry } from "llm-hedge";
-
-const client = createLlmClient({ apiKey, baseUrl, timeoutMs: 120_000 });
-
-const text = await completeWithRetry({
-  client,
-  params: { model, system, messages, max_tokens: 384, temperature: 0.8 },
-  queue,
-  timeoutMs: 120_000,
-  signal,
-  label: "decision"
-});
-```
-
-Each attempt acquires a queue slot, races the request against a timeout +
-external-cancellation gate, and releases the slot in `finally`. Retries are
-bounded (`DEFAULT_LLM_ATTEMPTS`) and gated by `isRetryableError` (429 / 5xx /
-ECONNRESET; timeouts and cancellations are terminal). Override `attempts`,
-`isRetryable`, or `retryDelayMs` to change the policy.
-
-### Cancellation & JSON helpers
-
-```ts
-import { mergeAbortSignals, throwIfAborted, abortError, sleep } from "llm-hedge";
-import { parseJsonObject, tryParseJson } from "llm-hedge";
-
-const { signal, cleanup } = mergeAbortSignals(parentSignal, requestSignal);
-// ... use signal ...
-cleanup();
-
-// Tolerant structured-output parsing: strict parse, then first {...} span.
-const obj = parseJsonObject(modelText); // Record<string, unknown> | null
-```
-
-## Design
-
-- **Dependency direction**: your app → `llm-hedge`. The runtime never imports the
-  app.
-- **Mechanism vs policy**: primitives are generic (generics + callbacks);
-  slot allocation, candidate selection, result validation, and diagnostics are
-  injected by the caller.
-- **Tracing**: the queue emits structured `LlmTraceEvent`s to `onTrace`; fan that
-  out to a metrics sink and/or stdout in your own glue code.
-
-## API
-
-| Export | Purpose |
+| Export | 役割 |
 | --- | --- |
-| `hedge(run, { slots, signal? })` | Redundant race over N copies of one call |
-| `raceCandidates(items, run, opts?)` | Speculative race over different candidates |
-| `mapConcurrentUnordered(items, run, opts)` | Bounded pool that yields every result in completion order |
-| `createLlmQueue(opts)` → `LlmQueue` | Concurrency/rate admission queue |
-| `createLlmClient({ apiKey, baseUrl, timeoutMs })` | Anthropic-compatible client |
-| `completeWithRetry(opts)` | One completion: queue + timeout gate + retries |
-| `isRetryableError`, `defaultRetryDelayMs` | Retry policy defaults |
-| `mergeAbortSignals`, `throwIfAborted`, `abortError`, `sleep` | Cancellation utils |
-| `parseJsonObject`, `tryParseJson` | Tolerant JSON-object extraction |
+| `hedge` | 同じ処理を複数本走らせて最初の成功を採用 |
+| `raceCandidates` | 異なる候補を競争させて最初の成功を採用 |
+| `mapConcurrentUnordered` | bounded concurrency で全結果を完了順に yield |
+| `createLlmQueue` | concurrency / min interval 付き admission queue |
+| `createLlmClient` | SDK retry を無効にした Anthropic-compatible client |
+| `completeWithRetry` | queue、timeout、external abort、retry をまとめた 1 completion |
+| `isRetryableError`, `defaultRetryDelayMs` | default retry policy |
+| `mergeAbortSignals`, `throwIfAborted`, `abortError`, `sleep` | cancellation / timing utility |
+| `parseJsonObject`, `tryParseJson` | tolerant JSON object extraction |
+
+## 構成
+
+- `src/race.ts`: `hedge` と `raceCandidates`
+- `src/queue.ts`: cancellable admission queue と trace event
+- `src/client.ts`: Anthropic-compatible client、retry classifier、completion wrapper
+- `src/pool.ts`: completion-order bounded pool
+- `src/abort.ts`: abort signal と timing utility
+- `src/json.ts`: LLM output 向け JSON object extraction
+- `src/index.ts`: package entrypoint と public exports
+- `tests/*.test.ts`: race、queue、pool、JSON helper の挙動テスト
+
+## 関連ドキュメント
+
+- 開発手順: [docs/development.md](docs/development.md)
 
 ## License
 
